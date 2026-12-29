@@ -172,5 +172,6 @@ BLOG_POST.md          "Your MCP Server Is Lying to Your Agent"
 
 ## Author
 
-Alok Kumar Jha — application security leader working on WAF, bot mitigation,
-and AI/API endpoint protection. Personal project; views are my own.
+**Alok Kumar Jha** — Head of Application Security at AWS, covering DDoS
+protection, WAF, API security, AI security, agentic security, and bot
+protection. Personal project; views are my own.
