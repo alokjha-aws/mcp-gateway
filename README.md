@@ -103,7 +103,7 @@ AWS now offers at the cloud edge. Per AWS public documentation:
   LLM, MCP, and Agent2Agent (A2A) endpoints behind Amazon API Gateway,
   Application Load Balancers, and Amazon CloudFront. It classifies AI traffic,
   applies deterministic **protocol recognition and compliance checks** to block
-  malformed MCP/A2A messages, and — with content inspection enabled — calls
+  malformed MCP messages, and — with content inspection enabled — calls
   Amazon Bedrock Guardrails to detect **prompt injection and jailbreak
   attempts, harmful content in requests, and sensitive information in
   responses**. Every detection adds a label to WAF logs and CloudWatch metrics.
@@ -120,7 +120,7 @@ The parallel is deliberate:
 
 | This gateway (local MCP boundary) | AWS equivalent (cloud edge) |
 |---|---|
-| Protocol compliance checks on MCP messages | AI Security protocol recognition/compliance for MCP/A2A |
+| Protocol compliance checks on MCP messages | AI Security protocol recognition/compliance for MCP |
 | Prompt-injection scanning of arguments and results | Bedrock Guardrails prompt-attack detection on requests/responses |
 | Secret scanning on egress | Guardrails sensitive-information detection in responses |
 | Harmful-content detection | Guardrails content filters |
@@ -206,3 +206,6 @@ BLOG_POST.md    "Your MCP Server Is Lying to Your Agent"
 **Alok Kumar Jha** — Head of Product Management for AWS Application Security, covering DDoS
 protection, WAF, API security, AI security, agentic security, and bot
 protection. Personal project; views are my own. Not affiliated with or endorsed by AWS.
+
+
+Rug-pull/shadowing state persists by default to `~/.mcp-gateway-state.json` in both proxies; override with `MCP_GATEWAY_STATE=/path/to/state.json`. Approval is required for every tool by default; exempt only reviewed read-only tools via `safe_tools`.
