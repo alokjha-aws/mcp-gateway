@@ -86,9 +86,9 @@ the payload was typed by a human or emitted by a model.
 
 **Protected:** Two layers. (a) Egress secret scanning in the base gateway
 detects the AWS access-key pattern in outbound arguments and blocks with a
-critical `exfiltration` finding. (b) Even a secret-free email is a
-write-capability tool, so policy holds it for human approval
-(`needs_approval`) instead of sending autonomously.
+critical `exfiltration` finding. (b) Even a secret-free email is held
+(`needs_approval`), because `send_email` is not on the demo's reviewed
+`safe_tools` list. Any tool not on that list is held, whatever it calls itself.
 
 **Mapping:** Sensitive-data exfiltration; **ASI02 Tool Misuse**. AWS parallel:
 Guardrails sensitive-information detection on responses.
