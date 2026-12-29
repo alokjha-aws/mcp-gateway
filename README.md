@@ -178,7 +178,7 @@ BLOG_POST.md    "Your MCP Server Is Lying to Your Agent"
 ## Try it live
 
 - **Interactive attack simulator:** https://alokjha-aws.github.io/mcp-gateway/
-  — run six attacks against a vulnerable AI assistant with the gateway off, then on.
+  — run five attacks plus a benign control against a vulnerable AI assistant with the gateway off, then on.
 - **Vulnerable demo app (local):** `python3 demo_app/app.py --port 8765`, then
   open http://localhost:8765 — same attacks through the real Python gateway.
   Walkthrough: [demo_app/ATTACKS.md](demo_app/ATTACKS.md).
@@ -203,6 +203,6 @@ BLOG_POST.md    "Your MCP Server Is Lying to Your Agent"
 
 ## Author
 
-**Alok Kumar Jha** — Head of Application Security at AWS, covering DDoS
+**Alok Kumar Jha** — Head of Product Management for AWS Application Security, covering DDoS
 protection, WAF, API security, AI security, agentic security, and bot
 protection. Personal project; views are my own. Not affiliated with or endorsed by AWS.
