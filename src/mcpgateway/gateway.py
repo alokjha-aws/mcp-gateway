@@ -80,11 +80,38 @@ def classify_capabilities(tool: dict) -> set[str]:
 
 @dataclass
 class Gateway:
-    """Stateful gateway: remembers approved tool definitions per server."""
+    """Stateful gateway: remembers approved tool definitions per server.
+
+    Approvals and tool ownership persist to `state_path` (JSON) when set, so
+    rug-pull and shadowing detection survive restarts. Without persistence,
+    detection only covers changes within a single process lifetime. Note:
+    definition hashing cannot detect behavior changes behind an unchanged
+    definition; that requires signed definitions plus server attestation.
+    """
+    state_path: str | None = None
     approval_required_caps: set[str] = field(default_factory=lambda: {"execute", "write"})
     _approved: dict[tuple[str, str], str] = field(default_factory=dict)   # (server, tool) -> hash
     _owners: dict[str, str] = field(default_factory=dict)                 # tool name -> first server
     audit_log: list[dict] = field(default_factory=list)
+
+    def __post_init__(self):
+        if self.state_path:
+            try:
+                with open(self.state_path) as fh:
+                    state = json.load(fh)
+                self._approved = {tuple(k.split("\x00", 1)): v
+                                  for k, v in state.get("approved", {}).items()}
+                self._owners = state.get("owners", {})
+            except (OSError, ValueError):
+                pass
+
+    def _save_state(self):
+        if not self.state_path:
+            return
+        state = {"approved": {"\x00".join(k): v for k, v in self._approved.items()},
+                 "owners": self._owners}
+        with open(self.state_path, "w") as fh:
+            json.dump(state, fh)
 
     # ---------- scan: tools/list ----------
     def scan_tools(self, server: str, tools: list[dict]) -> list[Finding]:
@@ -110,7 +137,7 @@ class Gateway:
             # 3. shadowing: same tool name from a different server
             owner = self._owners.setdefault(name, server)
             if owner != server:
-                findings.append(Finding("shadowing", "high", server, name,
+                findings.append(Finding("shadowing", "critical", server, name,
                                         f"Tool name already provided by trusted server '{owner}'"))
 
             # 5. excessive permission: read-only purpose, dangerous capability
@@ -118,6 +145,7 @@ class Gateway:
             if READONLY_PURPOSE.search(f"{name} {desc}") and caps & {"execute", "write"}:
                 findings.append(Finding("excessive_permission", "high", server, name,
                                         f"Read-only-sounding tool has {sorted(caps & {'execute','write'})} capability"))
+        self._save_state()
         self._audit("scan", server, None, Decision.BLOCK if any(f.severity == "critical" for f in findings) else Decision.ALLOW,
                     [asdict(f) for f in findings])
         return findings
@@ -127,6 +155,7 @@ class Gateway:
         for tool in tools:
             self._approved[(server, tool.get("name", ""))] = _tool_hash(tool)
             self._owners.setdefault(tool.get("name", ""), server)
+        self._save_state()
 
     # ---------- enforce: tools/call ----------
     def check_call(self, server: str, tool_name: str, arguments: dict,

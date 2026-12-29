@@ -21,7 +21,8 @@ import sys
 import threading
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from mcpgateway import Gateway, Decision  # noqa: E402
+from mcpgateway import Decision  # noqa: E402
+from mcpgateway.advanced import AdvancedGateway  # noqa: E402
 
 
 def log(msg: str) -> None:
@@ -32,7 +33,7 @@ class StdioProxy:
     def __init__(self, server_name: str, command: list[str]):
         self.name = server_name
         self.command = command
-        self.gateway = Gateway()
+        self.gateway = AdvancedGateway(state_path=os.environ.get('MCP_GATEWAY_STATE'))
         self.tools: dict[str, dict] = {}
         self._pending: dict[object, str] = {}   # request id -> method
         self.auto_approve = os.environ.get("MCP_GATEWAY_AUTO_APPROVE") == "1"
@@ -40,13 +41,17 @@ class StdioProxy:
     # ---- client -> server ----
     def handle_client_message(self, msg: dict) -> dict | None:
         """Return message to forward, or None if blocked (error already sent)."""
+        proto = self.gateway.check_protocol(msg)
+        if any(f.severity == "high" for f in proto):
+            self._send_client_error(msg.get("id"), -32000, proto[0].detail)
+            return None
         method = msg.get("method")
         if "id" in msg and method:
-            self._pending[msg["id"]] = method
+            self._pending[msg["id"]] = (method, msg.get("params", {}).get("name", ""))
         if method == "tools/call":
             params = msg.get("params", {})
             tool_name = params.get("name", "")
-            decision, findings = self.gateway.check_call(
+            decision, findings = self.gateway.check_call_advanced(
                 self.name, tool_name, params.get("arguments", {}),
                 self.tools.get(tool_name))
             for f in findings:
@@ -64,7 +69,17 @@ class StdioProxy:
 
     # ---- server -> client ----
     def handle_server_message(self, msg: dict) -> dict | None:
-        method = self._pending.pop(msg.get("id"), None)
+        pending = self._pending.pop(msg.get("id"), None)
+        method, tool_name = pending if isinstance(pending, tuple) else (pending, "")
+        if method == "tools/call" and "result" in msg:
+            findings = self.gateway.scan_result(
+                self.name, tool_name, json.dumps(msg["result"]))
+            if findings:
+                for f in findings:
+                    log(f"BLOCK RESULT {f.attack}: {f.detail}")
+                return {"jsonrpc": "2.0", "id": msg.get("id"),
+                        "error": {"code": -32001,
+                                  "message": f"Tool result blocked by MCP gateway: {findings[0].detail}"}}
         if method == "tools/list" and "result" in msg:
             tools = msg["result"].get("tools", [])
             findings = self.gateway.scan_tools(self.name, tools)

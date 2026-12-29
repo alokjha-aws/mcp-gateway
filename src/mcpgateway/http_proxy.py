@@ -61,6 +61,13 @@ class HttpProxy:
                 return self._error(msg.get("id"), -32002,
                                    f"Tool '{tool_name}' requires human approval (gateway policy)")
         response = self.forward(msg)
+        if method == "tools/call" and "result" in response:
+            findings = self.gateway.scan_result(
+                self.name, msg.get("params", {}).get("name", ""),
+                json.dumps(response["result"]))
+            if findings:
+                return self._error(msg.get("id"), -32001,
+                                   f"Tool result blocked by MCP gateway: {findings[0].detail}")
         if method == "tools/list" and "result" in response:
             tools = response["result"].get("tools", [])
             findings = self.gateway.scan_tools(self.name, tools)

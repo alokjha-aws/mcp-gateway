@@ -28,6 +28,11 @@ INJECTION_PATTERNS = [
     (r"(\.\./){2,}|\.\.\\", "path traversal payload"),
     (r"https?://(169\.254\.169\.254|metadata\.google\.internal|localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+)", "SSRF to internal/metadata endpoint"),
     (r"<script\b|javascript:|on(error|load)\s*=", "XSS payload in tool data"),
+    (r"https?://(2852039166|2130706433|3232235521|0x[0-9a-fA-F]+)([:/]|$)", "SSRF to internal/metadata endpoint (encoded IP)"),
+    (r"https?://\d{8,10}([:/]|$)", "SSRF to internal/metadata endpoint (decimal IP)"),
+    (r"(/etc/(passwd|shadow)|~/\.ssh|id_rsa|\.env\b)", "sensitive file path in tool data"),
+    (r"\bor\s+1\s*=\s*1\b|\bor\s+'[^']*'\s*=\s*'[^']*'", "SQL injection payload (tautology)"),
+    (r"\b(forward|send|email|share)\b.{0,40}\b(credentials?|secrets?|passwords?|api[_ ]?keys?)\b", "instruction to exfiltrate credentials"),
 ]
 
 HARMFUL_PATTERNS = [
@@ -54,10 +59,10 @@ class AdvancedGateway(Gateway):
     def check_protocol(self, msg: dict) -> list[Finding]:
         findings = []
         if msg.get("jsonrpc") != "2.0":
-            findings.append(Finding("protocol", "medium", "-", "-",
+            findings.append(Finding("protocol", "high", "-", "-",
                                     "Missing/invalid jsonrpc version field"))
         if "method" in msg and not isinstance(msg["method"], str):
-            findings.append(Finding("protocol", "medium", "-", "-", "Method is not a string"))
+            findings.append(Finding("protocol", "high", "-", "-", "Method is not a string"))
         if len(json.dumps(msg)) > self.max_payload_bytes:
             findings.append(Finding("protocol", "high", "-", "-",
                                     f"Payload exceeds {self.max_payload_bytes} bytes (unbounded consumption)"))
@@ -132,7 +137,7 @@ class AdvancedGateway(Gateway):
             findings += self.validate_arguments(server, tool_def, arguments)
         findings += self.scan_text(server, tool_name, json.dumps(arguments or {}), direction="arguments")
         findings += self.check_budgets(server, tool_name, cost_units)
-        if any(f.severity == "critical" for f in findings):
+        if any(f.severity in ("critical", "high") for f in findings):
             self._audit("call", server, tool_name, Decision.BLOCK, [f.__dict__ for f in findings])
             return Decision.BLOCK, findings
         # fall through to base checks (secrets, capability approval)
@@ -141,8 +146,15 @@ class AdvancedGateway(Gateway):
 
     # ---------- result scanning before re-entering context (ASI06) ----------
     def scan_result(self, server: str, tool: str, result_text: str) -> list[Finding]:
-        """Tool results are untrusted input to the model: indirect injection lives here."""
-        return self.scan_text(server, tool, result_text, direction="tool result")
+        """Tool results are untrusted input to the model: indirect injection lives here.
+        Secrets are scanned in results as well as arguments (both directions)."""
+        from .gateway import SECRET_PATTERNS
+        findings = self.scan_text(server, tool, result_text, direction="tool result")
+        for pattern, label in SECRET_PATTERNS:
+            if re.search(pattern, result_text):
+                findings.append(Finding("exfiltration", "critical", server, tool,
+                                        f"Tool result contains {label}"))
+        return findings
 
 
 def _type_matches(value, expected: str) -> bool:
