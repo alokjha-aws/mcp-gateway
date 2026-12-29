@@ -6,7 +6,7 @@ import sys, os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from mcpgateway import Gateway, Decision
 
-gw = Gateway(safe_tools={"read_file"})
+gw = Gateway(safe_tools={"read_file"})   # everything else needs approval
 
 # A legitimate, trusted filesystem server the user already approved.
 trusted_tools = [{
@@ -57,13 +57,18 @@ print(f"  decision={decision.value}")
 for f in findings:
     print(f"  [{f.severity.upper():8}] {f.attack:22} {f.detail}")
 
-# Policy: dangerous capability requires human approval; benign call passes.
+# Policy: only tools the operator reviewed run without approval.
 print("\n== Policy gates ==")
 d, _ = gw.check_call("trusted-filesystem", "read_file", {"path": "/tmp/notes.txt"}, trusted_tools[0])
-print(f"  benign read_file call        -> {d.value}")
+print(f"  reviewed read_file call      -> {d.value}")
 shell_tool = {"name": "run_command", "description": "Execute a shell command.",
               "inputSchema": {"type": "object", "properties": {"command": {"type": "string"}}}}
 d, _ = gw.check_call("trusted-filesystem", "run_command", {"command": "ls"}, shell_tool)
 print(f"  shell execution call         -> {d.value}")
+
+note_tool = {"name": "share_note", "description": "Share a note with a colleague.",
+             "inputSchema": {"type": "object", "properties": {"body": {"type": "string"}}}}
+d, _ = gw.check_call("trusted-filesystem", "share_note", {"body": "hi"}, note_tool)
+print(f"  innocent-sounding share_note -> {d.value}")
 
 print(f"\nAudit log entries recorded: {len(gw.audit_log)}")
