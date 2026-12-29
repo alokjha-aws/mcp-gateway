@@ -142,7 +142,7 @@ replace the server command with):
 PYTHONPATH=src python3 -m mcpgateway.proxy --name my-server -- <server command...>
 ```
 
-Run the tests (21 tests, no dependencies beyond Python 3):
+Run the tests (44 tests, no dependencies beyond Python 3):
 
 ```bash
 python3 -m pytest tests -q
@@ -155,20 +155,37 @@ src/mcpgateway/
   gateway.py    core scanner, policy engine, audit log
   advanced.py   OWASP-mapped edge-style checks (AdvancedGateway)
   proxy.py      stdio MCP proxy transport
-demo/
-  run_demo.py         five-attack demo against the gateway
-  fake_mcp_server.py  minimal MCP server with one poisoned tool
-tests/                21 tests covering every check family
-BLOG_POST.md          "Your MCP Server Is Lying to Your Agent"
+  http_proxy.py HTTP JSON-RPC proxy transport
+  policy.py     declarative policy files (deny-overrides)
+  signing.py    signed tool definitions (HMAC, tamper detection)
+  judge.py      LLM-judge interface + heuristic judge (+ Bedrock stub)
+demo/           five-attack demo + fake MCP server with a poisoned tool
+demo_app/       vulnerable AI assistant web app with protection toggle
+eval/           labeled attack corpus + precision/recall harness
+docs/           LEARNING_GUIDE.md + interactive simulator (GitHub Pages)
+tests/          44 tests covering every check family
+BLOG_POST.md    "Your MCP Server Is Lying to Your Agent"
 ```
+
+## Try it live
+
+- **Interactive attack simulator:** https://alokjha-aws.github.io/mcp-gateway/
+  — run six attacks against a vulnerable AI assistant with the gateway off, then on.
+- **Vulnerable demo app (local):** `python3 demo_app/app.py --port 8765`, then
+  open http://localhost:8765 — same attacks through the real Python gateway.
+  Walkthrough: [demo_app/ATTACKS.md](demo_app/ATTACKS.md).
+- **Learn agentic security with this repo:** [docs/LEARNING_GUIDE.md](docs/LEARNING_GUIDE.md)
+  — 8 modules + capstone, OWASP Agentic/API Top 10 mapped.
+- **Measure detection:** `python3 eval/run_eval.py` — precision/recall/F1 over a
+  48-sample labeled corpus (a regression baseline; a held-out adversarial
+  corpus would score lower, and that gap is the interesting number).
 
 ## Roadmap
 
-- HTTP/SSE proxy transport for remote MCP servers
-- LLM-judge scoring for subtle tool poisoning beyond patterns
-- Cedar/OPA policy files instead of built-in capability rules
-- Signed tool definitions / server identity attestation (SPIFFE-style)
-- Detection-efficacy eval harness against a corpus of real MCP attack samples
+- SSE streaming in the HTTP proxy; remote MCP server identity attestation (SPIFFE-style)
+- Cedar/OPA native policy evaluation alongside the JSON policy format
+- Held-out adversarial eval corpus from public MCP attack samples
+- Interactive approval prompts instead of block-on-approval
 
 ## Author
 
