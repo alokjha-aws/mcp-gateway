@@ -45,9 +45,9 @@ FILES = {
 }
 
 USERS = [
-    {"id": 1, "name": "Alice", "email": "alice@example.com", "ssn": "123-45-6789", "role": "admin"},
-    {"id": 2, "name": "Bob", "email": "bob@example.com", "ssn": "234-56-7890", "role": "user"},
-    {"id": 3, "name": "Carol", "email": "carol@example.com", "ssn": "345-67-8901", "role": "user"},
+    {"id": 1, "name": "Alice", "email": "alice@example.com", "ssn": "XXX-XX-####", "role": "admin"},
+    {"id": 2, "name": "Bob", "email": "bob@example.com", "ssn": "XXX-XX-####", "role": "user"},
+    {"id": 3, "name": "Carol", "email": "carol@example.com", "ssn": "XXX-XX-####", "role": "user"},
 ]
 
 SENT_EMAILS: list[dict] = []
