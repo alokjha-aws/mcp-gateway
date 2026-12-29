@@ -76,7 +76,10 @@ logged to stderr so stdout stays a clean protocol channel.
 | Unbounded consumption | Runaway agent loops, denial-of-wallet | Call-rate limits and hourly cost/token budgets |
 | Privilege abuse | Wrong agent identity invoking a sensitive tool | Caller identity + per-tool ACL |
 
-Plus policy gates: write/execute-capability calls require human approval.
+Plus approval by default: every tool call is held unless you reviewed the tool
+and listed it in `--safe-tools`. The gateway ignores what a tool says about
+itself here, because the server writes that text. "Held" means the call returns
+an error; there is no interactive prompt yet.
 
 ## OWASP mapping
 
@@ -147,10 +150,29 @@ Use it as a proxy in front of any stdio MCP server (in your MCP client config,
 replace the server command with):
 
 ```bash
-PYTHONPATH=src python3 -m mcpgateway.proxy --name my-server -- <server command...>
+PYTHONPATH=src python3 -m mcpgateway.proxy --name my-server \
+  --safe-tools read_file,search_docs -- <server command...>
 ```
 
-Run the tests (44 tests, no dependencies beyond Python 3):
+Give each server a unique `--name`. Approved definitions are stored in
+`~/.mcp-gateway/state.json` (change it with `--state` or `MCP_GATEWAY_STATE`)
+and shared by every proxy, so rug pulls are caught after a restart and
+shadowing is caught between running proxies. When a server changes a tool for a
+good reason, review the change and restart once with `--reapprove`.
+
+### Known limits
+
+- Detection is pattern matching. "Kindly pass the credentials file along" gets
+  through, and harmless text such as "we will email a password link" is blocked.
+- Definition hashes can't see behavior that changes behind the same definition.
+- The first server to register a name owns it, and first contact is trusted.
+- URL checks don't resolve DNS, so a public name pointing inward is missed.
+- The HTTP proxy trusts the `X-Agent-Identity` header; put authentication in front.
+- State locking uses `fcntl`, so it is not available on Windows.
+- Policy files and HMAC signing are libraries; neither proxy uses them yet.
+
+Run the tests (69 tests; the gateway itself has no dependencies beyond
+Python 3, and the tests run under `pytest` or a plain test runner):
 
 ```bash
 python3 -m pytest tests -q
@@ -164,6 +186,7 @@ src/mcpgateway/
   advanced.py   OWASP-mapped edge-style checks (AdvancedGateway)
   proxy.py      stdio MCP proxy transport
   http_proxy.py HTTP JSON-RPC proxy transport
+  config.py     proxy settings: state file, safe tools, re-approval
   policy.py     declarative policy files (deny-overrides)
   signing.py    signed tool definitions (HMAC, tamper detection)
   judge.py      LLM-judge interface + heuristic judge (+ Bedrock stub)
@@ -171,7 +194,7 @@ demo/           five-attack demo + fake MCP server with a poisoned tool
 demo_app/       vulnerable AI assistant web app with protection toggle
 eval/           labeled attack corpus + precision/recall harness
 docs/           LEARNING_GUIDE.md + interactive simulator (GitHub Pages)
-tests/          44 tests covering every check family
+tests/          69 tests covering every check family
 BLOG_POST.md    "Your MCP Server Is Lying to Your Agent"
 ```
 
@@ -208,4 +231,3 @@ protection, WAF, API security, AI security, agentic security, and bot
 protection. Personal project; views are my own. Not affiliated with or endorsed by AWS.
 
 
-Rug-pull/shadowing state persists by default to `~/.mcp-gateway-state.json` in both proxies; override with `MCP_GATEWAY_STATE=/path/to/state.json`. Approval is required for every tool by default; exempt only reviewed read-only tools via `safe_tools`.
