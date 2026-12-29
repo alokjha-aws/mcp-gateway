@@ -195,6 +195,12 @@ BLOG_POST.md    "Your MCP Server Is Lying to Your Agent"
 - Held-out adversarial eval corpus from public MCP attack samples
 - Interactive approval prompts instead of block-on-approval
 
+## Related talk
+
+- [Discover and protect your APIs and AI endpoints](https://www.youtube.com/watch?v=eTicinhBot8)
+  — AWS re:Invent 2026 session (SEC397) by the author on API discovery, the
+  AWS WAF API Security managed rule group, and OWASP API Top 10 detection.
+
 ## Author
 
 **Alok Kumar Jha** — Head of Application Security at AWS, covering DDoS
