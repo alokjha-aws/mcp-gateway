@@ -56,7 +56,7 @@ def test_private_key_blocked():
 
 
 def test_benign_call_allowed():
-    gw = Gateway()
+    gw = Gateway(safe_tools={"read_file"})  # reviewed read-only, exempt from approval-by-default
     t = tool("read_file", "Read a file.")
     decision, _ = gw.check_call("s", "read_file", {"path": "/tmp/x"}, t)
     assert decision is Decision.ALLOW
