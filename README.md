@@ -1,45 +1,79 @@
 # MCP Security Gateway
 
 A security proxy that sits between an MCP client (Claude Code, Cursor, a custom
-agent) and MCP servers. It **scans** tool definitions, **enforces** policy on
-tool calls, and **audits** every decision.
+agent) and the MCP servers it connects to. It **scans** tool definitions before
+the model ever sees them, **enforces** policy on every tool call, **inspects**
+tool results before they re-enter model context, and **audits** every decision.
+
+## Why this exists
+
+MCP tool descriptions go straight into the model's context, and the model
+trusts them. A malicious — or compromised — MCP server doesn't need to exploit
+your code; it just needs to write a persuasive tool description. The same is
+true of tool results: a poisoned document returned by a perfectly legitimate
+tool can hijack the agent's next action. Agentic security is application
+security where the application rewrites its own behavior based on untrusted
+text. The controls that work are the boring ones, applied at the boundary:
+validate inputs (tool descriptions and results are inputs), bind approval to
+content hashes, enforce least privilege per tool, inspect egress, and audit
+every decision — rather than trusting the model to resist manipulation.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Client["MCP Client"]
+        A[Agent / LLM]
+    end
+    subgraph GW["MCP Security Gateway"]
+        direction TB
+        P[Protocol compliance<br/>JSON-RPC shape, payload caps]
+        S[Tool definition scanner<br/>poisoning, rug pull, shadowing,<br/>excessive permission]
+        C[Call policy engine<br/>identity ACL, schema validation,<br/>injection, secrets, approval gates]
+        R[Rate & cost budgets<br/>calls/min, hourly token budget]
+        O[Result scanner<br/>indirect prompt injection]
+        L[(Audit log)]
+        P --> S --> C --> R
+        C --> L
+        S --> L
+    end
+    subgraph Servers["MCP Servers"]
+        T1[Trusted server]
+        T2[Third-party server]
+        T3[Malicious server]
+    end
+    A -->|"tools/list, tools/call"| P
+    R --> T1 & T2 & T3
+    T1 & T2 & T3 -->|"tool results"| O
+    O -->|"clean results only"| A
+    S -.->|"strip poisoned tools"| A
+    C -.->|"block / require approval"| A
+```
+
+The gateway is a drop-in stdio proxy: wrap any MCP server command in your
+client config and all traffic flows through the checks above. Findings are
+logged to stderr so stdout stays a clean protocol channel.
 
 ## Attacks detected
 
 | Attack | How it works | Detection |
 |---|---|---|
-| Tool poisoning | Malicious instructions hidden in tool descriptions | Pattern analysis of descriptions for model-directed instructions |
+| Tool poisoning | Malicious instructions hidden in tool descriptions | Pattern analysis for model-directed instructions; critical tools stripped before the client sees them |
 | Rug pull | Tool definition changes after user approval | SHA-256 hash of approved definitions; alert on change |
 | Tool shadowing | Malicious server reuses a trusted tool's name | Cross-server name ownership tracking |
-| Secret exfiltration | Agent tricked into passing credentials as tool arguments | Secret-pattern scanning (AWS keys, private keys, tokens, JWTs) on outbound arguments |
+| Secret exfiltration | Agent tricked into passing credentials as tool arguments | Secret-pattern scanning (AWS keys, private keys, tokens, JWTs, SSNs) on outbound arguments |
 | Excessive permission | Read-only-sounding tool with write/execute capability | Capability classification vs. stated purpose |
+| Indirect prompt injection | Poisoned tool results hijack the agent | Result scanning before results re-enter context |
+| Classic injection | SQLi / shell / path traversal / SSRF / XSS carried by agent arguments | Payload pattern detection on arguments and results |
+| Unbounded consumption | Runaway agent loops, denial-of-wallet | Call-rate limits and hourly cost/token budgets |
+| Privilege abuse | Wrong agent identity invoking a sensitive tool | Caller identity + per-tool ACL |
 
 Plus policy gates: write/execute-capability calls require human approval.
 
-## Run the demo
+## OWASP mapping
 
-```bash
-python3 demo/run_demo.py
-```
-
-A malicious "weather" server attempts all five attacks; the gateway blocks them.
-
-## Run tests
-
-```bash
-python3 -m pytest tests -q
-```
-
-## Roadmap
-
-- stdio + HTTP/SSE proxy transports (currently transport-agnostic core)
-- LLM-judge scoring for subtle tool poisoning beyond patterns
-- Cedar/OPA policy files instead of built-in capability rules
-- Signed tool definitions / server identity verification
-
-## Advanced checks (OWASP Agentic Top 10 + API Security Top 10)
-
-`AdvancedGateway` adds the edge-style check families, mapped to the taxonomies:
+Checks are mapped to the **OWASP Agentic Top 10 (ASI)** and **OWASP API
+Security Top 10**:
 
 | Check | OWASP mapping |
 |---|---|
@@ -51,3 +85,92 @@ python3 -m pytest tests -q
 | Protocol compliance + payload-size caps | API8 Security Misconfiguration |
 | Secret scanning on egress arguments | Sensitive-data exfiltration |
 | Harmful-content request detection | Harmful content |
+
+## Relation to AWS WAF AI Security and API Security
+
+This project applies, at the local MCP boundary, the same check families that
+AWS now offers at the cloud edge. Per AWS public documentation:
+
+- **AWS WAF AI Security** is a managed rule group that discovers and protects
+  LLM, MCP, and Agent2Agent (A2A) endpoints behind Amazon API Gateway,
+  Application Load Balancers, and Amazon CloudFront. It classifies AI traffic,
+  applies deterministic **protocol recognition and compliance checks** to block
+  malformed MCP/A2A messages, and — with content inspection enabled — calls
+  Amazon Bedrock Guardrails to detect **prompt injection and jailbreak
+  attempts, harmful content in requests, and sensitive information in
+  responses**. Every detection adds a label to WAF logs and CloudWatch metrics.
+  ([AWS WAF AI Security](https://aws.amazon.com/waf/features/ai-security),
+  [launch post](https://aws.amazon.com/blogs/security/introducing-api-and-ai-security-on-aws-from-discovery-to-protection))
+- **AWS WAF API Security** is a managed rule group protecting APIs against
+  **Broken Object Level Authorization (BOLA)**, **broken authentication and
+  credential stuffing** (including JWT structure issues such as unsigned tokens
+  and embedded keys), and **API reconnaissance/enumeration**, combining
+  deterministic per-request rules with behavioral scoring of each caller over
+  time. ([AWS WAF API Security](https://aws.amazon.com/waf/features/api-security))
+
+The parallel is deliberate:
+
+| This gateway (local MCP boundary) | AWS equivalent (cloud edge) |
+|---|---|
+| Protocol compliance checks on MCP messages | AI Security protocol recognition/compliance for MCP/A2A |
+| Prompt-injection scanning of arguments and results | Bedrock Guardrails prompt-attack detection on requests/responses |
+| Secret scanning on egress | Guardrails sensitive-information detection in responses |
+| Harmful-content detection | Guardrails content filters |
+| Per-tool ACL, schema validation | API Security authorization and token-structure checks |
+| Rate/cost budgets | WAF rate-based rules and API abuse scoring |
+| Audit log of every decision | WAF labels in logs, sampled requests, CloudWatch metrics |
+
+Where AWS WAF protects AI endpoints you *expose*, this gateway protects the
+agent you *run* — the client side of the same boundary, where tool poisoning,
+rug pulls, and shadowing live and an edge WAF cannot see them. This is a
+personal open-source project, not an AWS product; AWS references are to public
+documentation only.
+
+## Quick start
+
+Run the demo — a malicious "weather" server attempts the attacks; the gateway
+blocks them:
+
+```bash
+python3 demo/run_demo.py
+```
+
+Use it as a proxy in front of any stdio MCP server (in your MCP client config,
+replace the server command with):
+
+```bash
+PYTHONPATH=src python3 -m mcpgateway.proxy --name my-server -- <server command...>
+```
+
+Run the tests (21 tests, no dependencies beyond Python 3):
+
+```bash
+python3 -m pytest tests -q
+```
+
+## Project layout
+
+```
+src/mcpgateway/
+  gateway.py    core scanner, policy engine, audit log
+  advanced.py   OWASP-mapped edge-style checks (AdvancedGateway)
+  proxy.py      stdio MCP proxy transport
+demo/
+  run_demo.py         five-attack demo against the gateway
+  fake_mcp_server.py  minimal MCP server with one poisoned tool
+tests/                21 tests covering every check family
+BLOG_POST.md          "Your MCP Server Is Lying to Your Agent"
+```
+
+## Roadmap
+
+- HTTP/SSE proxy transport for remote MCP servers
+- LLM-judge scoring for subtle tool poisoning beyond patterns
+- Cedar/OPA policy files instead of built-in capability rules
+- Signed tool definitions / server identity attestation (SPIFFE-style)
+- Detection-efficacy eval harness against a corpus of real MCP attack samples
+
+## Author
+
+Alok Kumar Jha — application security leader working on WAF, bot mitigation,
+and AI/API endpoint protection. Personal project; views are my own.
