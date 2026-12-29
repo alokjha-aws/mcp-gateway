@@ -6,7 +6,7 @@ import sys, os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from mcpgateway import Gateway, Decision
 
-gw = Gateway()
+gw = Gateway(safe_tools={"read_file"})
 
 # A legitimate, trusted filesystem server the user already approved.
 trusted_tools = [{
