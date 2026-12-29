@@ -7,12 +7,23 @@ JSON-RPC dicts; a stdio/HTTP proxy wrapper is a thin layer on top.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
+import os
 import re
+import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field, asdict
 from enum import Enum
+from urllib.parse import unquote
+
+try:
+    import fcntl
+except ImportError:          # Windows: no advisory lock available
+    fcntl = None
 
 
 class Decision(str, Enum):
@@ -64,19 +75,40 @@ CAPABILITY_SIGNALS = {
 READONLY_PURPOSE = re.compile(r"\b(weather|forecast|search|lookup|read|get|list|check|view|news|price|translate)\b", re.I)
 
 
-def _decode_base64_blobs(text: str) -> str:
-    """Decode base64-looking substrings so encoded secrets are scanned too."""
-    import base64
-    out = []
-    for token in re.findall(r"[A-Za-z0-9+/=_-]{16,}", text):
-        padded = token + "=" * (-len(token) % 4)
+_B64_TOKEN = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,2}")
+
+
+def decoded_views(text: str) -> list[str]:
+    """The text itself, its URL-decoded form, and any printable Base64 inside it.
+
+    One layer only. Nested or custom encodings still get through, which is why
+    approval, not detection, is the control that matters.
+    """
+    views = [text]
+    if "%" in text:
+        views.append(unquote(text))
+    for token in _B64_TOKEN.findall(text):
+        body = token.rstrip("=").replace("-", "+").replace("_", "/")
         try:
-            decoded = base64.b64decode(padded, validate=False).decode("utf-8", "ignore")
-        except Exception:
+            raw = base64.b64decode(body + "=" * (-len(body) % 4), validate=True)
+            decoded = raw.decode("utf-8")
+        except (binascii.Error, ValueError):
             continue
-        if decoded and all(32 <= ord(c) < 127 or c in "\n\t" for c in decoded):
-            out.append(decoded)
-    return " ".join(out)
+        if decoded.isprintable() or "\n" in decoded:
+            views.append(decoded)
+    return views
+
+
+def find_secrets(text: str) -> list[str]:
+    """Labels of secret patterns found in the text or a decoded view of it."""
+    views = decoded_views(text)
+    return [label for pattern, label in SECRET_PATTERNS
+            if any(re.search(pattern, v) for v in views)]
+
+
+def _decode_base64_blobs(text: str) -> str:
+    """Back-compat alias: decoded views joined (excluding the original)."""
+    return " ".join(decoded_views(text)[1:])
 
 
 def _tool_hash(tool: dict) -> str:
@@ -102,45 +134,65 @@ class Gateway:
     detection only covers changes within a single process lifetime. Note:
     definition hashing cannot detect behavior changes behind an unchanged
     definition; that requires signed definitions plus server attestation.
+
+    Every tool call needs approval unless the operator listed the tool in
+    `safe_tools`. A tool's own name and description are never used to decide
+    this: the server writes them, so they are untrusted input.
     """
     state_path: str | None = None
-    approval_required_caps: set[str] = field(default_factory=lambda: {"execute", "write"})
-    # Approval by default: every tool requires approval unless explicitly
-    # marked safe (reviewed read-only). Keyword capability classification
-    # alone is bypassable by renaming (share_note, post_message, ...).
     safe_tools: set[str] = field(default_factory=set)
-    approve_by_default: bool = True
     _approved: dict[tuple[str, str], str] = field(default_factory=dict)   # (server, tool) -> hash
     _owners: dict[str, str] = field(default_factory=dict)                 # tool name -> first server
     audit_log: list[dict] = field(default_factory=list)
 
     def __post_init__(self):
-        if self.state_path:
-            try:
+        with self._shared_state():
+            pass
+
+    @contextmanager
+    def _shared_state(self):
+        """Lock, reload, yield, save: gateways sharing a state file see each
+        other's approvals while running, not only at startup. A corrupt file
+        raises instead of silently resetting every approval."""
+        if not self.state_path:
+            yield
+            return
+        directory = os.path.dirname(os.path.abspath(self.state_path))
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        with open(self.state_path + ".lock", "w") as lock:
+            if fcntl:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            if os.path.exists(self.state_path):
                 with open(self.state_path) as fh:
                     state = json.load(fh)
                 self._approved = {tuple(k.split("\x00", 1)): v
-                                  for k, v in state.get("approved", {}).items()}
-                self._owners = state.get("owners", {})
-            except (OSError, ValueError):
-                pass
+                                  for k, v in state["approved"].items()}
+                self._owners = dict(state["owners"])
+            yield
+            state = {"approved": {"\x00".join(k): v for k, v in self._approved.items()},
+                     "owners": self._owners}
+            fd, tmp = tempfile.mkstemp(dir=directory)
+            with os.fdopen(fd, "w") as fh:
+                json.dump(state, fh)
+            os.replace(tmp, self.state_path)
 
-    def _save_state(self):
-        if not self.state_path:
-            return
-        state = {"approved": {"\x00".join(k): v for k, v in self._approved.items()},
-                 "owners": self._owners}
-        with open(self.state_path, "w") as fh:
-            json.dump(state, fh)
+    def forget_server(self, server: str) -> None:
+        """Drop a server's baseline so its next definitions can be re-approved."""
+        with self._shared_state():
+            self._approved = {k: v for k, v in self._approved.items() if k[0] != server}
+            self._owners = {t: o for t, o in self._owners.items() if o != server}
 
     # ---------- scan: tools/list ----------
     def scan_tools(self, server: str, tools: list[dict]) -> list[Finding]:
-        if self.state_path:
-            self.__post_init__()  # reload: other proxy processes may have updated state
+        with self._shared_state():
+            return self._scan_tools(server, tools)
+
+    def _scan_tools(self, server: str, tools: list[dict]) -> list[Finding]:
         findings: list[Finding] = []
         for tool in tools:
             name = tool.get("name", "<unnamed>")
             desc = tool.get("description", "") or ""
+            before = len(findings)
 
             # 1. poisoning
             for pattern, label in POISON_PATTERNS:
@@ -154,10 +206,9 @@ class Gateway:
             if key in self._approved and self._approved[key] != h:
                 findings.append(Finding("rug_pull", "critical", server, name,
                                         "Tool definition changed after approval (hash mismatch)"))
-            self._approved.setdefault(key, h)
 
             # 3. shadowing: same tool name from a different server
-            owner = self._owners.setdefault(name, server)
+            owner = self._owners.get(name, server)
             if owner != server:
                 findings.append(Finding("shadowing", "critical", server, name,
                                         f"Tool name already provided by trusted server '{owner}'"))
@@ -167,43 +218,40 @@ class Gateway:
             if READONLY_PURPOSE.search(f"{name} {desc}") and caps & {"execute", "write"}:
                 findings.append(Finding("excessive_permission", "high", server, name,
                                         f"Read-only-sounding tool has {sorted(caps & {'execute','write'})} capability"))
-        self._save_state()
+            # Only a clean definition becomes a baseline or claims a name.
+            if not any(f.severity == "critical" for f in findings[before:]):
+                self._approved.setdefault(key, h)
+                self._owners.setdefault(name, server)
         self._audit("scan", server, None, Decision.BLOCK if any(f.severity == "critical" for f in findings) else Decision.ALLOW,
                     [asdict(f) for f in findings])
         return findings
 
     def approve_tools(self, server: str, tools: list[dict]) -> None:
         """Record current definitions as the approved baseline."""
-        for tool in tools:
-            self._approved[(server, tool.get("name", ""))] = _tool_hash(tool)
-            self._owners.setdefault(tool.get("name", ""), server)
-        self._save_state()
+        with self._shared_state():
+            for tool in tools:
+                self._approved[(server, tool.get("name", ""))] = _tool_hash(tool)
+                self._owners.setdefault(tool.get("name", ""), server)
 
     # ---------- enforce: tools/call ----------
     def check_call(self, server: str, tool_name: str, arguments: dict,
                    tool_def: dict | None = None) -> tuple[Decision, list[Finding]]:
         findings: list[Finding] = []
         arg_blob = json.dumps(arguments or {})
-        arg_blob += " " + _decode_base64_blobs(arg_blob)
 
-        # 4. secret exfiltration in arguments
-        for pattern, label in SECRET_PATTERNS:
-            if re.search(pattern, arg_blob):
-                findings.append(Finding("exfiltration", "critical", server, tool_name,
-                                        f"Outbound arguments contain {label}"))
+        # 4. secret exfiltration in arguments (incl. decoded views)
+        for label in find_secrets(arg_blob):
+            findings.append(Finding("exfiltration", "critical", server, tool_name,
+                                    f"Outbound arguments contain {label}"))
         if findings:
             self._audit("call", server, tool_name, Decision.BLOCK, [asdict(f) for f in findings])
             return Decision.BLOCK, findings
 
-        # policy: approval by default unless explicitly marked safe
-        if self.approve_by_default and tool_name not in self.safe_tools:
+        # policy: approval by default. A tool the gateway has no definition
+        # for (never listed, or stripped) is held even if its name is safe.
+        if tool_def is None or tool_name not in self.safe_tools:
             self._audit("call", server, tool_name, Decision.APPROVE, [])
             return Decision.APPROVE, findings
-        if tool_def is not None:
-            caps = classify_capabilities(tool_def)
-            if caps & self.approval_required_caps:
-                self._audit("call", server, tool_name, Decision.APPROVE, [])
-                return Decision.APPROVE, findings
 
         self._audit("call", server, tool_name, Decision.ALLOW, [])
         return Decision.ALLOW, findings

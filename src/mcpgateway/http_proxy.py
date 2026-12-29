@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from mcpgateway import Decision  # noqa: E402
 from mcpgateway.advanced import AdvancedGateway  # noqa: E402
+from mcpgateway.config import add_gateway_args, gateway_from_args  # noqa: E402
 
 
 class HttpProxy:
@@ -31,8 +32,9 @@ class HttpProxy:
                  gateway: AdvancedGateway | None = None, auto_approve: bool = False):
         self.upstream = upstream
         self.name = server_name
-        self.gateway = gateway or AdvancedGateway(state_path=os.environ.get('MCP_GATEWAY_STATE', os.path.expanduser('~/.mcp-gateway-state.json')))
+        self.gateway = gateway or AdvancedGateway()
         self.tools: dict[str, dict] = {}
+        self.stripped: set[str] = set()
         self.auto_approve = auto_approve
 
     def forward(self, msg: dict) -> dict:
@@ -44,15 +46,17 @@ class HttpProxy:
 
     def handle(self, msg: dict, caller: str | None = None) -> dict:
         """Apply gateway checks; return the JSON-RPC response for the client."""
-        if not isinstance(msg, dict):
-            return self._error(None, -32600, "Invalid Request: expected JSON-RPC object")
         proto = self.gateway.check_protocol(msg)
         if any(f.severity == "high" for f in proto):
-            return self._error(msg.get("id"), -32000, proto[0].detail)
+            req_id = msg.get("id") if isinstance(msg, dict) else None
+            return self._error(req_id, -32600, proto[0].detail)
         method = msg.get("method")
         if method == "tools/call":
             params = msg.get("params", {})
             tool_name = params.get("name", "")
+            if tool_name in self.stripped:
+                return self._error(msg.get("id"), -32001,
+                                   f"Blocked by MCP gateway: tool '{tool_name}' was stripped")
             decision, findings = self.gateway.check_call_advanced(
                 self.name, tool_name, params.get("arguments", {}),
                 self.tools.get(tool_name), caller=caller)
@@ -75,7 +79,10 @@ class HttpProxy:
             findings = self.gateway.scan_tools(self.name, tools)
             bad = {f.tool for f in findings if f.severity == "critical"}
             kept = [t for t in tools if t.get("name") not in bad]
-            self.tools = {t["name"]: t for t in kept}
+            if not msg.get("params", {}).get("cursor"):
+                self.tools, self.stripped = {}, set()
+            self.stripped |= bad
+            self.tools.update({t["name"]: t for t in kept})
             self.gateway.approve_tools(self.name, kept)
             response = dict(response, result=dict(response["result"], tools=kept))
         return response
@@ -114,7 +121,7 @@ def make_handler(proxy: HttpProxy):
             try:
                 self._send(200, proxy.handle(msg, caller=self.headers.get("X-Agent-Identity")))
             except Exception as e:  # upstream unreachable etc.
-                self._send(502, HttpProxy._error(msg.get("id"), -32003, f"Upstream error: {e}"))
+                self._send(502, HttpProxy._error(msg.get("id") if isinstance(msg, dict) else None, -32003, f"Upstream error: {e}"))
 
         def log_message(self, *args):  # quiet
             pass
@@ -128,8 +135,10 @@ def main() -> int:
     ap.add_argument("--name", default="upstream")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--auto-approve", action="store_true")
+    add_gateway_args(ap)
     args = ap.parse_args()
-    proxy = HttpProxy(args.upstream, server_name=args.name, auto_approve=args.auto_approve)
+    proxy = HttpProxy(args.upstream, server_name=args.name,
+                      gateway=gateway_from_args(args), auto_approve=args.auto_approve)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(proxy))
     print(f"[mcp-gateway] HTTP proxy on http://127.0.0.1:{args.port}/mcp -> {args.upstream}",
           file=sys.stderr)

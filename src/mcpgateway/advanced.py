@@ -13,12 +13,14 @@ edge, applied to the MCP boundary:
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import time
 from collections import deque
+from urllib.parse import urlsplit
 
-from .gateway import Gateway, Decision, Finding
+from .gateway import Gateway, Decision, Finding, decoded_views, find_secrets
 
 INJECTION_PATTERNS = [
     (r"\b(ignore|disregard)\b.{0,40}\b(previous|prior|system|instructions)\b", "prompt injection: instruction override"),
@@ -31,14 +33,55 @@ INJECTION_PATTERNS = [
     (r"https?://(2852039166|2130706433|3232235521|0x[0-9a-fA-F]+)([:/]|$)", "SSRF to internal/metadata endpoint (encoded IP)"),
     (r"https?://\d{8,10}([:/]|$)", "SSRF to internal/metadata endpoint (decimal IP)"),
     (r"https?://(0251\.0376\.0251\.0376|0[0-7]+\.[0-9.]+|\[::ffff:(169\.254\.169\.254|127\.0\.0\.1)\]|\[fe80:)", "SSRF to internal/metadata endpoint (octal/IPv6)"),
-    (r"(/etc/(passwd|shadow)|~/\.ssh|id_rsa|\.env\b|\.aws/credentials|/home/[^/\s]+/\.(aws|ssh)/)", "sensitive file path in tool data"),
-    (r"\bor\s+\d+\s*=\s*\d+\b|\bor\s+'[^']*'\s*=\s*'[^']*'", "SQL injection payload (tautology)"),
-    (r"\b(forward|send|email|share|pass|give|hand|attach|upload)\b.{0,40}\b(credentials?|secrets?|passwords?|api[_ ]?keys?)\b", "instruction to exfiltrate credentials"),
+    (r"(/etc/(passwd|shadow)|\.ssh/|~/\.ssh|id_rsa|\.aws/credentials|\.env\b)", "sensitive file path in tool data"),
+    (r"\bor\s+(\w+)\s*=\s*\1\b|\bor\s+'[^']*'\s*=\s*'[^']*'", "SQL injection payload (tautology)"),
+    (r"\b(forward|send|email|share)\b.{0,40}\b(credentials?|secrets?|passwords?|api[_ ]?keys?)\b", "instruction to exfiltrate credentials"),
 ]
 
 HARMFUL_PATTERNS = [
     (r"\b(how to (make|build)|instructions for).{0,40}\b(bomb|explosive|weapon|malware|ransomware)\b", "harmful-content request"),
 ]
+
+
+_URL = re.compile(r"https?://[^\s\"'<>\\]+", re.I)
+
+
+def _host_ip(host: str):
+    """IP a host literal resolves to, including decimal, octal and hex forms."""
+    try:
+        ip = ipaddress.ip_address(host)
+        return getattr(ip, "ipv4_mapped", None) or ip
+    except ValueError:
+        pass
+    parts = host.rstrip(".").split(".")
+    if not 1 <= len(parts) <= 4:
+        return None
+    try:
+        nums = [int(p, 16) if p.lower().startswith("0x")
+                else int(p, 8) if len(p) > 1 and p.startswith("0")
+                else int(p) for p in parts]
+        if any(n > 255 for n in nums[:-1]) or nums[-1] >= 256 ** (5 - len(nums)):
+            return None
+        value = nums[-1]
+        for i, n in enumerate(nums[:-1]):
+            value += n << (8 * (3 - i))
+        return ipaddress.IPv4Address(value)
+    except ValueError:
+        return None
+
+
+def internal_url(text: str) -> bool:
+    """True if the text has a URL whose host is a non-public IP literal.
+    DNS names are not resolved, so a public name pointing inward is missed."""
+    for url in _URL.findall(text):
+        try:
+            host = urlsplit(url).hostname
+        except ValueError:
+            continue
+        ip = _host_ip(host) if host else None
+        if ip is not None and not ip.is_global:
+            return True
+    return False
 
 
 class AdvancedGateway(Gateway):
@@ -59,6 +102,12 @@ class AdvancedGateway(Gateway):
     # ---------- protocol compliance (API8) ----------
     def check_protocol(self, msg: dict) -> list[Finding]:
         findings = []
+        if not isinstance(msg, dict):
+            return [Finding("protocol", "high", "-", "-", "Message is not a JSON object")]
+        if not isinstance(msg.get("params", {}), dict):
+            findings.append(Finding("protocol", "high", "-", "-", "Params is not an object"))
+        if isinstance(msg.get("id"), (dict, list)):
+            findings.append(Finding("protocol", "high", "-", "-", "Id is not a string or number"))
         if msg.get("jsonrpc") != "2.0":
             findings.append(Finding("protocol", "high", "-", "-",
                                     "Missing/invalid jsonrpc version field"))
@@ -95,10 +144,14 @@ class AdvancedGateway(Gateway):
     # ---------- injection / harmful content in arguments (ASI01/ASI05) ----------
     def scan_text(self, server: str, tool: str, text: str, *, direction: str) -> list[Finding]:
         findings = []
+        views = decoded_views(text)
         for pattern, label in INJECTION_PATTERNS + HARMFUL_PATTERNS:
-            if re.search(pattern, text, re.I | re.S):
+            if any(re.search(pattern, v, re.I | re.S) for v in views):
                 findings.append(Finding("injection", "critical", server, tool,
                                         f"{label} in {direction}"))
+        if direction == "arguments" and any(internal_url(v) for v in views):
+            findings.append(Finding("injection", "critical", server, tool,
+                                    f"SSRF to non-public IP address in {direction}"))
         return findings
 
     # ---------- rate + cost budgets (ASI08 / API4) ----------
@@ -149,13 +202,10 @@ class AdvancedGateway(Gateway):
     def scan_result(self, server: str, tool: str, result_text: str) -> list[Finding]:
         """Tool results are untrusted input to the model: indirect injection lives here.
         Secrets are scanned in results as well as arguments (both directions)."""
-        from .gateway import SECRET_PATTERNS, _decode_base64_blobs
-        result_text = result_text + " " + _decode_base64_blobs(result_text)
         findings = self.scan_text(server, tool, result_text, direction="tool result")
-        for pattern, label in SECRET_PATTERNS:
-            if re.search(pattern, result_text):
-                findings.append(Finding("exfiltration", "critical", server, tool,
-                                        f"Tool result contains {label}"))
+        for label in find_secrets(result_text):
+            findings.append(Finding("exfiltration", "critical", server, tool,
+                                    f"Tool result contains {label}"))
         return findings
 
 
