@@ -33,7 +33,7 @@ class StdioProxy:
     def __init__(self, server_name: str, command: list[str]):
         self.name = server_name
         self.command = command
-        self.gateway = AdvancedGateway(state_path=os.environ.get('MCP_GATEWAY_STATE'))
+        self.gateway = AdvancedGateway(state_path=os.environ.get('MCP_GATEWAY_STATE', os.path.expanduser('~/.mcp-gateway-state.json')))
         self.tools: dict[str, dict] = {}
         self._pending: dict[object, str] = {}   # request id -> method
         self.auto_approve = os.environ.get("MCP_GATEWAY_AUTO_APPROVE") == "1"
@@ -41,6 +41,9 @@ class StdioProxy:
     # ---- client -> server ----
     def handle_client_message(self, msg: dict) -> dict | None:
         """Return message to forward, or None if blocked (error already sent)."""
+        if not isinstance(msg, dict):
+            self._send_client_error(None, -32600, "Invalid Request: expected JSON-RPC object")
+            return None
         proto = self.gateway.check_protocol(msg)
         if any(f.severity == "high" for f in proto):
             self._send_client_error(msg.get("id"), -32000, proto[0].detail)
@@ -123,9 +126,10 @@ class StdioProxy:
                 continue
             try:
                 out = self.handle_client_message(json.loads(line))
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, AttributeError, TypeError):
                 out = None
-                proc.stdin.write(line + "\n"); proc.stdin.flush()
+                log("BLOCK malformed client message (not forwarded)")
+                self._send_client_error(None, -32700, "Parse error: malformed JSON-RPC")
             if out is not None:
                 proc.stdin.write(json.dumps(out) + "\n"); proc.stdin.flush()
         proc.stdin.close()

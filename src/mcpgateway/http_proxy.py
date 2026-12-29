@@ -31,7 +31,7 @@ class HttpProxy:
                  gateway: AdvancedGateway | None = None, auto_approve: bool = False):
         self.upstream = upstream
         self.name = server_name
-        self.gateway = gateway or AdvancedGateway()
+        self.gateway = gateway or AdvancedGateway(state_path=os.environ.get('MCP_GATEWAY_STATE', os.path.expanduser('~/.mcp-gateway-state.json')))
         self.tools: dict[str, dict] = {}
         self.auto_approve = auto_approve
 
@@ -44,6 +44,8 @@ class HttpProxy:
 
     def handle(self, msg: dict, caller: str | None = None) -> dict:
         """Apply gateway checks; return the JSON-RPC response for the client."""
+        if not isinstance(msg, dict):
+            return self._error(None, -32600, "Invalid Request: expected JSON-RPC object")
         proto = self.gateway.check_protocol(msg)
         if any(f.severity == "high" for f in proto):
             return self._error(msg.get("id"), -32000, proto[0].detail)

@@ -64,6 +64,21 @@ CAPABILITY_SIGNALS = {
 READONLY_PURPOSE = re.compile(r"\b(weather|forecast|search|lookup|read|get|list|check|view|news|price|translate)\b", re.I)
 
 
+def _decode_base64_blobs(text: str) -> str:
+    """Decode base64-looking substrings so encoded secrets are scanned too."""
+    import base64
+    out = []
+    for token in re.findall(r"[A-Za-z0-9+/=_-]{16,}", text):
+        padded = token + "=" * (-len(token) % 4)
+        try:
+            decoded = base64.b64decode(padded, validate=False).decode("utf-8", "ignore")
+        except Exception:
+            continue
+        if decoded and all(32 <= ord(c) < 127 or c in "\n\t" for c in decoded):
+            out.append(decoded)
+    return " ".join(out)
+
+
 def _tool_hash(tool: dict) -> str:
     canonical = json.dumps(tool, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
@@ -90,6 +105,11 @@ class Gateway:
     """
     state_path: str | None = None
     approval_required_caps: set[str] = field(default_factory=lambda: {"execute", "write"})
+    # Approval by default: every tool requires approval unless explicitly
+    # marked safe (reviewed read-only). Keyword capability classification
+    # alone is bypassable by renaming (share_note, post_message, ...).
+    safe_tools: set[str] = field(default_factory=set)
+    approve_by_default: bool = True
     _approved: dict[tuple[str, str], str] = field(default_factory=dict)   # (server, tool) -> hash
     _owners: dict[str, str] = field(default_factory=dict)                 # tool name -> first server
     audit_log: list[dict] = field(default_factory=list)
@@ -115,6 +135,8 @@ class Gateway:
 
     # ---------- scan: tools/list ----------
     def scan_tools(self, server: str, tools: list[dict]) -> list[Finding]:
+        if self.state_path:
+            self.__post_init__()  # reload: other proxy processes may have updated state
         findings: list[Finding] = []
         for tool in tools:
             name = tool.get("name", "<unnamed>")
@@ -162,6 +184,7 @@ class Gateway:
                    tool_def: dict | None = None) -> tuple[Decision, list[Finding]]:
         findings: list[Finding] = []
         arg_blob = json.dumps(arguments or {})
+        arg_blob += " " + _decode_base64_blobs(arg_blob)
 
         # 4. secret exfiltration in arguments
         for pattern, label in SECRET_PATTERNS:
@@ -172,7 +195,10 @@ class Gateway:
             self._audit("call", server, tool_name, Decision.BLOCK, [asdict(f) for f in findings])
             return Decision.BLOCK, findings
 
-        # policy: dangerous capabilities need human approval
+        # policy: approval by default unless explicitly marked safe
+        if self.approve_by_default and tool_name not in self.safe_tools:
+            self._audit("call", server, tool_name, Decision.APPROVE, [])
+            return Decision.APPROVE, findings
         if tool_def is not None:
             caps = classify_capabilities(tool_def)
             if caps & self.approval_required_caps:

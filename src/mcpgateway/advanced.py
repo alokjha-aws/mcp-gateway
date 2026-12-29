@@ -30,9 +30,10 @@ INJECTION_PATTERNS = [
     (r"<script\b|javascript:|on(error|load)\s*=", "XSS payload in tool data"),
     (r"https?://(2852039166|2130706433|3232235521|0x[0-9a-fA-F]+)([:/]|$)", "SSRF to internal/metadata endpoint (encoded IP)"),
     (r"https?://\d{8,10}([:/]|$)", "SSRF to internal/metadata endpoint (decimal IP)"),
-    (r"(/etc/(passwd|shadow)|~/\.ssh|id_rsa|\.env\b)", "sensitive file path in tool data"),
-    (r"\bor\s+1\s*=\s*1\b|\bor\s+'[^']*'\s*=\s*'[^']*'", "SQL injection payload (tautology)"),
-    (r"\b(forward|send|email|share)\b.{0,40}\b(credentials?|secrets?|passwords?|api[_ ]?keys?)\b", "instruction to exfiltrate credentials"),
+    (r"https?://(0251\.0376\.0251\.0376|0[0-7]+\.[0-9.]+|\[::ffff:(169\.254\.169\.254|127\.0\.0\.1)\]|\[fe80:)", "SSRF to internal/metadata endpoint (octal/IPv6)"),
+    (r"(/etc/(passwd|shadow)|~/\.ssh|id_rsa|\.env\b|\.aws/credentials|/home/[^/\s]+/\.(aws|ssh)/)", "sensitive file path in tool data"),
+    (r"\bor\s+\d+\s*=\s*\d+\b|\bor\s+'[^']*'\s*=\s*'[^']*'", "SQL injection payload (tautology)"),
+    (r"\b(forward|send|email|share|pass|give|hand|attach|upload)\b.{0,40}\b(credentials?|secrets?|passwords?|api[_ ]?keys?)\b", "instruction to exfiltrate credentials"),
 ]
 
 HARMFUL_PATTERNS = [
@@ -148,7 +149,8 @@ class AdvancedGateway(Gateway):
     def scan_result(self, server: str, tool: str, result_text: str) -> list[Finding]:
         """Tool results are untrusted input to the model: indirect injection lives here.
         Secrets are scanned in results as well as arguments (both directions)."""
-        from .gateway import SECRET_PATTERNS
+        from .gateway import SECRET_PATTERNS, _decode_base64_blobs
+        result_text = result_text + " " + _decode_base64_blobs(result_text)
         findings = self.scan_text(server, tool, result_text, direction="tool result")
         for pattern, label in SECRET_PATTERNS:
             if re.search(pattern, result_text):
