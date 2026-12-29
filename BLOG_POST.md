@@ -2,6 +2,8 @@
 
 *Draft — Alok Kumar Jha*
 
+> **Disclaimer:** Personal project and personal views, built for learning and experimentation in agentic security. Not an AWS product, not affiliated with or endorsed by Amazon Web Services, and contains no AWS confidential information. AWS references are to public documentation only.
+
 Every MCP tool your agent connects to gets to describe itself. That description
 goes straight into the model's context, and the model trusts it. Which means a
 malicious — or compromised — MCP server doesn't need to exploit your code. It

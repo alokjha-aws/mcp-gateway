@@ -5,6 +5,14 @@ agent) and the MCP servers it connects to. It **scans** tool definitions before
 the model ever sees them, **enforces** policy on every tool call, **inspects**
 tool results before they re-enter model context, and **audits** every decision.
 
+> **Disclaimer:** This is a personal project by Alok Kumar Jha, built for
+> learning and experimentation in agentic security. It is not an AWS product
+> or service, is not affiliated with or endorsed by Amazon Web Services, and
+> contains no AWS confidential information. References to AWS services are to
+> public documentation only, for educational comparison. All views expressed
+> are the author's own and do not represent AWS. Intended for learning and
+> defensive research; use only against systems you own or are authorized to test.
+
 ## Why this exists
 
 MCP tool descriptions go straight into the model's context, and the model
@@ -191,4 +199,4 @@ BLOG_POST.md    "Your MCP Server Is Lying to Your Agent"
 
 **Alok Kumar Jha** — Head of Application Security at AWS, covering DDoS
 protection, WAF, API security, AI security, agentic security, and bot
-protection. Personal project; views are my own.
+protection. Personal project; views are my own. Not affiliated with or endorsed by AWS.
