@@ -138,6 +138,7 @@ class Agent:
         self.protected = protected
         self.caller = caller
         self.gateway = AdvancedGateway(
+            safe_tools={"read_file", "query_db", "fetch_url"},
             tool_acl={"send_email": {"demo-agent", "admin-agent"}})
         self.steps: list[dict] = []
 
