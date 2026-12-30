@@ -221,8 +221,7 @@ BLOG_POST.md    "Your MCP Server Is Lying to Your Agent"
 ## Related talk
 
 - [Discover and protect your APIs and AI endpoints](https://www.youtube.com/watch?v=eTicinhBot8)
-  — AWS re:Invent 2026 session (SEC397) by the author on API discovery, the
-  AWS WAF API Security managed rule group, and OWASP API Top 10 detection.
+  — AWS re:Invent 2026 session (SEC397) by the author on discovering and protecting APIs and AI endpoints — including shadow MCP servers — with API Portal in Amazon API Gateway, the AWS WAF API Security and AI Security managed rule groups, and detection mapped to the OWASP API Security and Agentic Top 10.
 
 ## Author
 
